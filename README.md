@@ -1,23 +1,9 @@
-# 🛡️ Project 1: SIEM Log Monitoring & Threat Detection Lab
+# Splunk SIEM & Sysmon Threat Detection Lab
 
-## 📝 Overview
-This project demonstrates a complete, real-world SOC workflow. I built a Splunk SIEM home lab from scratch to ingest Windows Event and Sysmon logs, simulated real-world attacks (RDP Brute Force & Malicious PowerShell), and developed detection logic (alerts & dashboards) to investigate them.
+A home lab built on VirtualBox to practice end-to-end SIEM administration, Windows endpoint telemetry forwarding, and SPL detection engineering. I deployed Splunk Enterprise on Ubuntu, configured a Windows 10 victim host with Sysmon and the Splunk Universal Forwarder, ran RDP brute-force and hidden PowerShell attacks from Kali Linux, and wrote custom SPL alerts and dashboards to catch them.
 
-This lab simulates the day-to-day monitoring, triage, and detection engineering tasks required in a Security Operations Center, built entirely from scratch using VirtualBox.
+## Lab Architecture
 
----
-
-## 🧠 Skills Gained
-* **SIEM Administration:** Installing, configuring, and managing Splunk Enterprise and Universal Forwarder.
-* **Log Parsing & Ingestion:** Configuring Windows Event Logs and manual Sysmon log ingestion via `inputs.conf`.
-* **Detection Engineering:** Writing SPL (Search Processing Language) queries to identify malicious behavior.
-* **Alert Creation:** Configuring threshold-based alerts to automate threat notification.
-* **Incident Triage:** Analyzing logs to identify attacker IPs, targeted accounts, and malicious command lines.
-* **MITRE ATT&CK Mapping:** T1110 (Brute Force) & T1059.001 (Command and Scripting Interpreter: PowerShell).
-
----
-
-## 🛠️ Lab Architecture
 ```text
 ┌────────────────┐               ┌───────────────────────────┐
 │ Attacker       │               │ Victim Machine            │
@@ -25,8 +11,7 @@ This lab simulates the day-to-day monitoring, triage, and detection engineering 
 │ (10.0.2.X)     │  RDP Brute    │ Sysmon + Win Event Logs   │
 └────────────────┘  PowerShell   └───────────────────────────┘
                                                │
-                                               │ Log Forwarding
-                                               │ (Port 9997)
+                                               │ Log Forwarding (Port 9997)
                                                ▼
                                  ┌───────────────────────────┐
                                  │ SIEM Server               │
@@ -34,99 +19,65 @@ This lab simulates the day-to-day monitoring, triage, and detection engineering 
                                  │ (10.0.2.X)                │
                                  └───────────────────────────┘
 ```
-* **SIEM Server:** Splunk Enterprise (Ubuntu Server)
-* **Log Forwarder:** Splunk Universal Forwarder (Windows 10)
-* **Deep Endpoint Logging:** Sysmon (SwiftOnSecurity Configuration)
-* **Attacker Machine:** Kali Linux
-* **Virtualization:** Oracle VirtualBox (NAT Network: 10.0.2.0/24)
 
----
+- **SIEM Server:** Splunk Enterprise on Ubuntu Server (receiving on port `9997`)
+- **Endpoint & Forwarder:** Windows 10 Enterprise with Sysmon (SwiftOnSecurity config) + Splunk Universal Forwarder
+- **Attacker Machine:** Kali Linux (`THC-Hydra`)
+- **Network:** VirtualBox NAT Network (`10.0.2.0/24`)
 
-## 🚀 Setup & Configuration Steps
+## Setup Notes & Troubleshooting
 
-### 1. Network Configuration
-Configured a VirtualBox NAT Network (10.0.2.0/24) allowing all VMs to communicate with each other and the internet. Disabled the Windows Firewall on the victim machine to ensure lab attacks and log forwarding were not blocked.
+1. **VirtualBox Network:** Placed all three VMs on a single NAT network (`10.0.2.0/24`) and disabled the guest Windows Firewall on the victim VM so lab traffic and port `9997` forwarding worked without interference.
+2. **Splunk Server:** Installed Splunk Enterprise via `.deb` on Ubuntu, enabled boot-start, and opened receiving port `9997`.
+3. **Sysmon Ingestion Fix:** The Universal Forwarder UI did not pick up the Sysmon channel automatically. I manually added the following stanza to `C:\Program Files\SplunkUniversalForwarder\etc\system\local\inputs.conf` to force ingestion:
 
-### 2. SIEM Deployment (Ubuntu)
-* Downloaded and installed Splunk Enterprise via `.deb` package.
-* Enabled Splunk to start on boot.
-* Configured Splunk to receive data by enabling receiving port `9997`.
+```ini
+[WinEventLog://Microsoft-Windows-Sysmon/Operational]
+disabled = 0
+index = main
+```
 
-### 3. Endpoint Configuration (Windows 10)
-* Installed Sysmon with the SwiftOnSecurity `sysmonconfig.xml` for high-fidelity process and network logging.
-* Enabled Remote Desktop (RDP) to create an attack surface for brute-forcing.
-* Installed the Splunk Universal Forwarder, pointing to the Ubuntu Server IP on port `9997`.
+## Attack Simulations & SPL Detections
 
-> ⚠️ **Crucial Troubleshooting Step:** The Universal Forwarder UI did not automatically capture Sysmon logs. I manually created an `inputs.conf` file at `C:\Program Files\SplunkUniversalForwarder\etc\system\local\inputs.conf` with the following stanza to force ingestion:
-> ```ini
-> [WinEventLog://Microsoft-Windows-Sysmon/Operational]
-> disabled = 0
-> index = main
-> ```
+### 1. RDP Brute Force (`T1110`)
+Ran a dictionary attack against RDP on the Windows 10 VM using Hydra from Kali Linux, then queried Windows Event ID `4625` (Failed Logon):
 
----
-
-## 🎯 Attack Simulations & Detection Logic
-
-### Attack 1: RDP Brute Force (T1110)
-* **Simulation:** Used Hydra on the Kali machine to perform a dictionary attack against the RDP service on the Windows 10 VM.
-* **Detection Logic:** Searched for Windows Event ID `4625` (Failed Logon).
-* **SPL Query:**
 ```splunk
 index=main EventCode=4625
-
-
 | eval Attacker_IP = coalesce(SourceNetworkAddress, IpAddress, Source_Network_Address)
 | stats count as "Failed Logins" by Attacker_IP
 | sort -"Failed Logins"
 ```
-*(Note: Used the `coalesce` function because Windows logs are inconsistent with IP field names across different versions).*
 
-* **Action Taken:** Created a Scheduled Alert on the failed-logon search, configured to fire and log the event when results are returned.
+*Why `coalesce`?* Windows logs aren't consistent with IP field names across versions/extractors, so `coalesce` keeps the query from breaking if one field name is missing. Configured a scheduled Splunk alert on this search.
 
-### Attack 2: Malicious PowerShell Execution (T1059.001)
-* **Simulation:** Executed a hidden PowerShell command simulating a fileless malware downloader (`-Exec Bypass -WindowStyle Hidden`).
-* **Detection Logic:** Searched for Sysmon Event ID `1` (Process Create) with suspicious command-line arguments.
-* **SPL Query:**
+### 2. Hidden / Bypass PowerShell Execution (`T1059.001`)
+Executed a hidden PowerShell command simulating a fileless download (`-Exec Bypass -WindowStyle Hidden`), then detected it via Sysmon Event ID `1` (Process Create):
+
 ```splunk
 index=main EventCode=1 (_raw="*Bypass*" OR _raw="*Hidden*" OR _raw="*Invoke-WebRequest*")
-
-
 | stats count as "Suspicious Events" by ComputerName, _raw
 | rename ComputerName as "Victim PC", _raw as "Command/Details"
 ```
-*(Note: Searched the `_raw` field directly because Splunk sometimes fails to automatically parse the `CommandLine` field from Sysmon logs depending on the TA).*
 
----
+*Why `_raw`?* Without a tuned Sysmon Technical Add-on (TA), Splunk didn't reliably extract `CommandLine` as a separate field. Matching `_raw` directly worked as a reliable fallback in the lab.
 
-## 📸 Project Evidence
+## Evidence
 
-### SOC Dashboard Overview
-Real-time monitoring dashboard showing brute-force trends, top attacker IPs, and suspicious PowerShell execution.
+### SOC Monitoring Dashboard
 <img width="1920" height="1032" alt="SOC_Dashboard_Attack_Monitoring" src="https://github.com/user-attachments/assets/3d8fd0a6-4948-4082-bac7-978b06252f89" />
 
-### Alert Configuration
-Automated alert configured on the brute-force detection search to log matching events.
+### Scheduled Brute-Force Alert
 <img width="1920" height="1032" alt="Brute_Force_Alert_Configuration" src="https://github.com/user-attachments/assets/bd1fa45e-0b20-4298-b954-825ce778d920" />
 
-### Raw Log Evidence: Brute Force
-Windows Security Event ID 4625 (Failed Logon) showing the attacker's IP and bad password attempt.
+### Raw Log Evidence — Event ID 4625 (RDP Brute Force)
 <img width="1920" height="1032" alt="Failed_Logon_Event_4625" src="https://github.com/user-attachments/assets/4595afe6-1611-4a22-8689-a2d72e9f7f37" />
 
-### Raw Log Evidence: Malicious PowerShell
-Sysmon Event ID 1 capturing the hidden PowerShell execution with the -Exec Bypass flag.
+### Raw Log Evidence — Sysmon Event ID 1 (PowerShell)
 <img width="1920" height="1032" alt="PowerShell_Raw_Log_Evidence" src="https://github.com/user-attachments/assets/a9c0c5bc-2483-4fc6-a5da-68ec61e780c3" />
 
----
+## What I Learned
 
-## 💡 Key Learnings & Real-World Troubleshooting
-* **Field Name Inconsistencies:** Windows security logs frequently change field names (e.g., `IpAddress` vs `SourceNetworkAddress`). Using Splunk's `eval` and `coalesce` functions is essential for building reliable, bulletproof searches that won't break in production.
-* **Sysmon Forwarding Gaps:** The Splunk Universal Forwarder does not always automatically check the Sysmon log channel upon installation. Manually adding the `Microsoft-Windows-Sysmon/Operational` stanza to `inputs.conf` is a common and necessary fix.
-* **Parsing Limitations:** Out-of-the-box Splunk parsing sometimes misses specific fields like `CommandLine` in Sysmon logs. Searching the `_raw` data using wildcards is a highly effective fallback method for catching malicious indicators.
-
----
-
-## 🔭 Future Improvements
-* Integrate an Active Directory lab to detect credential dumping (Mimikatz) and Kerberoasting.
-* Implement Sigma rules to standardize detection logic and convert them to SPL.
-* Build a Python enrichment script (SOAR Lite) to automatically query VirusTotal/AbuseIPDB for attacker IP reputations when an alert fires.
+- **Always verify log channels at the source:** Installing Sysmon and the Universal Forwarder isn't enough—you have to verify the `Microsoft-Windows-Sysmon/Operational` stanza is actually configured in `inputs.conf`.
+- **Field extraction varies:** Using `coalesce()` for IP fields and knowing when to fall back to `_raw` saves time when TAs aren't perfectly tuned.
+- **Next steps:** Add an Active Directory lab for Kerberoasting/credential dumping detections and translate detections from vendor-agnostic Sigma rules into SPL.
